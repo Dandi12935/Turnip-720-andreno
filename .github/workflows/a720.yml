@@ -1,0 +1,76 @@
+name: a720
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+env:
+  mesa-version: 26.3.3
+
+jobs:
+  a720:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: ndk-fix-debug
+      run: sed -i -e '/^  -g$/d' $ANDROID_NDK_LATEST_HOME/build/cmake/android-legacy.toolchain.cmake
+
+    - name: apt
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ccache meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools
+
+    - name: pip
+      run: pip3 install -U meson --user
+
+    - name: build
+      run: |
+        wget -q https://archive.mesa3d.org/mesa-${{ env.mesa-version }}.tar.xz
+        tar -xf mesa-${{ env.mesa-version }}.tar.xz
+        cd mesa-${{ env.mesa-version }}
+
+        # Hentikan build kalau A720 tidak ada di source
+        grep -n "FD720" src/freedreno/common/freedreno_devices.py
+
+        sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
+        patch -p1 -i ../mesa-implement-android_stub.patch
+        patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+
+        meson setup build-android --cross-file ./android-aarch64 \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=26 \
+            -Dandroid-stub=true \
+            -Dvideo-codecs= \
+            -Dgallium-drivers= \
+            -Dglx=disabled \
+            -Degl=disabled \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Db_lto=true -Dallow-broken-lto=true -Dstrip=true
+
+        ninja -C build-android
+
+        cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+        cat > meta.json <<JSON
+        {
+          "schemaVersion": 1,
+          "name": "Turnip ${{ env.mesa-version }} (Adreno 720)",
+          "description": "Mesa Turnip, KGSL",
+          "author": "${{ github.repository_owner }}",
+          "packageVersion": "1",
+          "vendor": "Mesa",
+          "driverVersion": "${{ env.mesa-version }}",
+          "minApi": 28,
+          "libraryName": "libvulkan_freedreno.so"
+        }
+        JSON
+        python -m json.tool meta.json
+        zip -9 ../Turnip-${{ env.mesa-version }}-A720.zip meta.json libvulkan_freedreno.so
+
+    - name: release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: a720-${{ env.mesa-version }}
+        name: Turnip ${{ env.mesa-version }} Adreno 720
+        files: Turnip-${{ env.mesa-version }}-A720.zip
